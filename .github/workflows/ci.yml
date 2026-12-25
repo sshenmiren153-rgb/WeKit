@@ -123,18 +123,41 @@ jobs:
           ./x i18n-check
 
       - name: Decode keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         if: github.event_name != 'pull_request'
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > $RUNNER_TEMP/wekit-keystore.jks
+          ks="$RUNNER_TEMP/wekit-keystore.jks"
+          valid=0
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            if printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$ks" 2>/dev/null && keytool -list -keystore "$ks" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+              valid=1
+            fi
+          fi
+          if [ "$valid" = 1 ]; then
+            echo "WEKIT_EFFECTIVE_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "WEKIT_EFFECTIVE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "WEKIT_EFFECTIVE_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            echo "Keystore secret empty or invalid; generating ephemeral keystore for this fork build."
+            rm -f "$ks"
+            keytool -genkeypair -keystore "$ks" -storetype JKS -alias wekit -keyalg RSA -keysize 2048 -validity 10000 -storepass wekit123456 -keypass wekit123456 -dname "CN=WeKit, OU=CI, O=WeKit, L=Unknown, ST=Unknown, C=CN"
+            echo "WEKIT_EFFECTIVE_KEYSTORE_PASSWORD=wekit123456" >> "$GITHUB_ENV"
+            echo "WEKIT_EFFECTIVE_KEY_ALIAS=wekit" >> "$GITHUB_ENV"
+            echo "WEKIT_EFFECTIVE_KEY_PASSWORD=wekit123456" >> "$GITHUB_ENV"
+          fi
 
       - name: Build Release (Signed)
         if: github.event_name != 'pull_request'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WEKIT_KEYSTORE_FILE: ${{ runner.temp }}/wekit-keystore.jks
-          WEKIT_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          WEKIT_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          WEKIT_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          WEKIT_KEYSTORE_PASSWORD: ${{ env.WEKIT_EFFECTIVE_KEYSTORE_PASSWORD }}
+          WEKIT_KEY_ALIAS: ${{ env.WEKIT_EFFECTIVE_KEY_ALIAS }}
+          WEKIT_KEY_PASSWORD: ${{ env.WEKIT_EFFECTIVE_KEY_PASSWORD }}
         run: ./x build --release
 
       - name: Build Release (Unsigned)
