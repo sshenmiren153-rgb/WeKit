@@ -77,13 +77,18 @@ object WeConversationListViewApi : ApiFeature(), IResolveDex {
     private var latestBackend: Backend? = null
 
     val methodLegacyGetView by dexMethod(allowFailure = true) {
-        searchPackages("com.tencent.mm.ui.conversation")
+        // Ported from WCX (GPL-3.0): on 8.0.80 the ConversationWithCacheAdapter
+        // TAG moved out of the adapter and the adapter itself migrated to the
+        // cp5 package, so the old searchPackages filter excludes the real
+        // target. Locate by the getView log string + full signature instead.
+        // Note: that log string was deleted on 8.0.81, so this legacy path is
+        // expected to resolve to its placeholder there (allowFailure) while
+        // the MVVM path below carries the list binding.
         matcher {
             name = "getView"
             paramTypes("int", "android.view.View", "android.view.ViewGroup")
             returnType = "android.view.View"
             usingEqStrings(
-                "MicroMsg.ConversationWithCacheAdapter",
                 "Get Item duplicated: positionMaps: %s username [%s, %d] Map: %s datas: %d",
             )
         }
@@ -91,9 +96,11 @@ object WeConversationListViewApi : ApiFeature(), IResolveDex {
     val methodMvvmGetView by dexMethod {
         matcher {
             declaredClass {
+                // Ported from WCX (GPL-3.0): the "Get Item duplicated: ..."
+                // string was deleted from the dex on 8.0.81; the TAG alone
+                // still uniquely hits the MVVM adapter class.
                 usingEqStrings(
                     "MicroMsg.ConversationAdapter.MvvmConversationAdapter",
-                    "Get Item duplicated: positionMaps: %s username [%s, %d] Map: %s datas: %d",
                 )
             }
             name = "getView"

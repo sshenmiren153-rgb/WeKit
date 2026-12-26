@@ -109,6 +109,15 @@ object WeMessageApi : ApiFeature(), IResolveDex {
     val classNetSceneSendMsg by dexClass {
         matcher {
             methods {
+                // Ported from WCX (GPL-3.0): since WeChat 8.0.79 the
+                // "MicroMsg.NetSceneSendMsg" TAG moved from the 1-arg
+                // markMsgFailed method into doScene, so the old single-method
+                // pair no longer co-occurs. The doScene pair uniquely hits on
+                // 8.0.80; the old pair is kept for <= 8.0.78.
+                add {
+                    name = "doScene"
+                    usingEqStrings("MicroMsg.NetSceneSendMsg", "Req MsgSource %s")
+                }
                 add {
                     paramCount = 1
                     usingStrings("MicroMsg.NetSceneSendMsg", "markMsgFailed for id:%d")
@@ -191,9 +200,30 @@ object WeMessageApi : ApiFeature(), IResolveDex {
             }
         }
     }
-    private val classImportMultiVideo by dexClass {
+    // Ported from WCX (GPL-3.0): on 8.0.79 the old
+    // "MicroMsg.GetVideoMetadata" anchor hits two classes (the transcode
+    // parameter container and a Uri/thumbnail util), so unique resolution
+    // threw and took the whole API down. Anchor on ImportMultiVideo's own
+    // TAG plus its 7-arg constructor shape instead; allowFailure because
+    // multi-video sending is version-dependent structure, and sendVideo
+    // re-validates the constructor before use. (WCX verified that the
+    // "RemuxInfo"/"OriginMediaInfo" keys are orphan strings, so they are
+    // deliberately not part of the matcher.)
+    private val classImportMultiVideo by dexClass(allowFailure = true) {
         matcher {
-            usingEqStrings("MicroMsg.GetVideoMetadata", "get video file name, dataString ")
+            usingEqStrings("MicroMsg.ImportMultiVideo")
+            addMethod {
+                name = "<init>"
+                paramTypes(
+                    "android.content.Context",
+                    "java.util.List",
+                    null,
+                    "java.lang.String",
+                    "int",
+                    null,
+                    null,
+                )
+            }
         }
     }
     private val classAppMessage by dexClass {
@@ -255,10 +285,17 @@ object WeMessageApi : ApiFeature(), IResolveDex {
         }
     }
     val classChattingDataAdapter by dexClass {
+        // Ported from WCX (GPL-3.0): "[handleMsgChange] isLockNotify:" is an
+        // orphan string on 8.0.76/8.0.79 (no const-string reference), so any
+        // matcher requiring it never hits; the TAG alone is referenced by
+        // three classes in the adapter package on 8.0.79. TAG +
+        // "[setShowHistoryMsgTipId] pos:%s msgId:%s" uniquely hits the real
+        // adapter on both versions WCX verified.
+        searchPackages("com.tencent.mm.ui.chatting.adapter")
         matcher {
             usingEqStrings(
                 "MicroMsg.ChattingDataAdapterV3",
-                "[handleMsgChange] isLockNotify:"
+                "[setShowHistoryMsgTipId] pos:%s msgId:%s"
             )
         }
     }
@@ -656,8 +693,11 @@ object WeMessageApi : ApiFeature(), IResolveDex {
                     matcher {
                         name = "<init>"
                         declaredClass {
+                            // Ported from WCX (GPL-3.0): the
+                            // "MicroMsg.NetSceneUploadMsgImg" TAG string no
+                            // longer exists since 8.0.79; the cgi path is
+                            // unique across versions on its own.
                             usingEqStrings(
-                                "MicroMsg.NetSceneUploadMsgImg",
                                 "/cgi-bin/micromsg-bin/uploadmsgimg",
                             )
                         }
@@ -1391,6 +1431,10 @@ object WeMessageApi : ApiFeature(), IResolveDex {
 
     fun sendVideo(toUser: String, videoPath: String): Boolean {
         return try {
+            if (classImportMultiVideo.isPlaceholder) {
+                WeLogger.w(TAG, "sendVideo skipped: ImportMultiVideo unresolved on this WeChat build")
+                return false
+            }
             WeLogger.i(TAG, "sending video: $videoPath to $toUser")
             val thread = classImportMultiVideo.clazz.createInstance(
                 HostInfo.application,
@@ -1551,10 +1595,13 @@ object WeMessageApi : ApiFeature(), IResolveDex {
         }
     }
 
-    private fun createSendMsgScene(toUser: String, content: String): Any {
+    // Public so scripting (JavaEngine) shares the arity handling below
+    // instead of hard-coding the old five-argument constructor.
+    fun createSendMsgScene(toUser: String, content: String): Any {
         val constructor = ctorNetSceneSendMsg.constructor
-        // The six-argument signature accepts an explicit msgsource. Empty preserves
-        // the host-generated source used by the original five-argument constructor.
+        // The six-argument signature (8.0.79+, trailing msgSource) accepts an
+        // explicit msgsource. Empty preserves the host-generated source used
+        // by the original five-argument constructor (<= 8.0.78).
         return if (constructor.parameterCount == 6) {
             constructor.newInstance(toUser, content, 1, 0, null, "")
         } else {

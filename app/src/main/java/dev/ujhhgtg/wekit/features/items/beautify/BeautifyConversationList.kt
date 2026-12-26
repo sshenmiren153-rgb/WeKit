@@ -369,13 +369,19 @@ object BeautifyConversationList : ClickableFeature() {
         val field = modelClass.reflekt().firstFieldOrNull {
             name = "field_username"
             superclass()
-        } ?: run {
-            logUsernameFailureOnce(modelClass, "field_username is absent", null)
-            return UnreadAccessor.Missing
         }
-        @Suppress("UNCHECKED_CAST")
-        val accessor = field as ReflectedField<Any>
-        UnreadAccessor.Field { conversation -> accessor.get(conversation) }
+        if (field != null) {
+            @Suppress("UNCHECKED_CAST")
+            val accessor = field as ReflectedField<Any>
+            UnreadAccessor.Field { conversation -> accessor.get(conversation) }
+        } else {
+            // 8.0.81 model split: field_username left the model's field
+            // chain; read it through getKey() instead (see
+            // WeConversationApi.conversationUsername).
+            UnreadAccessor.Field { conversation ->
+                WeConversationApi.conversationUsername(conversation)
+            }
+        }
     } catch (error: Exception) {
         logUsernameFailureOnce(modelClass, "could not resolve field_username", error)
         UnreadAccessor.Missing

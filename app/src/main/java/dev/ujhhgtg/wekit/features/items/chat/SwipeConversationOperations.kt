@@ -187,8 +187,11 @@ object SwipeConversationOperations : ClickableFeature(), IResolveDex {
     private val classConversationAdapter by dexClass(allowFailure = true) {
         searchPackages("com.tencent.mm.ui.conversation")
         matcher {
+            // Ported from WCX (GPL-3.0): on 8.0.80 the
+            // ConversationWithCacheAdapter TAG moved out of ui.conversation
+            // (lp5/cp5), so requiring it here never hits; the getView log
+            // string is unique inside ui.conversation on its own.
             usingStrings(
-                "MicroMsg.ConversationWithCacheAdapter",
                 "[getView] position="
             )
         }
@@ -230,11 +233,10 @@ object SwipeConversationOperations : ClickableFeature(), IResolveDex {
                         .invoke(position)
                 }.getOrNull() ?: return@hookAfter
 
-                val talker = runCatching {
-                    conversation.reflekt()
-                        .firstFieldOrNull { name = "field_username"; superclass() }
-                        ?.get() as? String
-                }.getOrNull()
+                // 8.0.81 model split: field_username left the getItem()
+                // object's field chain; conversationUsername falls back to
+                // the model's getKey() (see WeConversationApi).
+                val talker = WeConversationApi.conversationUsername(conversation)
 
                 if (talker == FOLD_CONVERSATION_TALKER) {
                     disableSwipeForFoldConversation(view)

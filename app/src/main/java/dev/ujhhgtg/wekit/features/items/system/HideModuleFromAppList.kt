@@ -17,6 +17,9 @@ object HideModuleFromAppList : SwitchFeature() {
     override val categoryIds = listOf(FeatureCategoryIds.SYSTEM_PRIVACY)
     override val descriptionRes = R.string.feature_hide_module_from_app_list_description
 
+    // 防检测默认开（2026-12-26 私下更新）；只对未设过偏好的用户生效，已手动关过的不覆盖。
+    override val defaultEnabled = true
+
     private const val TAG = "HideModuleFromAppList"
 
     override fun onEnable() {

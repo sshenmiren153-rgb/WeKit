@@ -46,20 +46,28 @@ object WeDatabaseApi : ApiFeature(), IResolveDex {
             usingEqStrings("MicroMsg.MMKernel", "Kernel not null, has initialized.")
         }
     }
-    val methodGetStorage by dexMethod {
-        matcher {
-            declaredClass(classMmKernel.data.name)
-            modifiers = Modifier.PUBLIC or Modifier.STATIC
-            paramCount = 0
-            usingStrings("mCoreStorage not initialized!")
-        }
-    }
     private val classCoreStorage by dexClass {
         matcher {
             usingEqStrings(
                 "MMKernel.CoreStorage",
                 "CheckData path[%s] blocksize:%s blockcount:%s availcount:%s"
             )
+        }
+    }
+    val methodGetStorage by dexMethod {
+        matcher {
+            declaredClass(classMmKernel.data.name)
+            modifiers = Modifier.PUBLIC or Modifier.STATIC
+            paramCount = 0
+            // Ported from WCX (GPL-3.0): "mCoreStorage not initialized!" has
+            // been an orphan string since 8.0.76 (present in string_ids, no
+            // const-string reference). "Kernel not initialized by
+            // MMApplication!" is still referenced by getCoreStorage(), but
+            // MMKernel's singleton getter is also public+static+no-arg, so
+            // the return type must be pinned to CoreStorage to avoid
+            // resolving to getInstance() instead.
+            returnType = classCoreStorage.data.name
+            usingStrings("Kernel not initialized by MMApplication!")
         }
     }
     private val classConfigStorage by dexClass {

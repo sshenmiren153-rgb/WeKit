@@ -223,10 +223,10 @@ object SuperConversationPinning : SwitchFeature(),
             }
 
             fun Any.getUsername(): String? {
-                return reflekt().firstField {
-                    name = "field_username"
-                    superclass()
-                }.get() as? String?
+                // 8.0.81 model split: field_username may be absent; the
+                // helper falls back to getKey() (see WeConversationApi).
+                // Note field_flag below has no such fallback yet.
+                return WeConversationApi.conversationUsername(this)
             }
 
             fun Any.getFlag(): Long {

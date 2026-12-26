@@ -4,6 +4,7 @@ import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.reflekt.utils.makeAccessible
 import dev.ujhhgtg.wekit.constants.PackageNames
 import dev.ujhhgtg.wekit.dexkit.dsl.DexMethodDelegate
+import dev.ujhhgtg.wekit.features.api.core.WeConversationApi
 import dev.ujhhgtg.wekit.features.api.core.WeDatabaseApi
 import dev.ujhhgtg.wekit.features.items.contacts.HideContacts
 import dev.ujhhgtg.wekit.utils.WeLogger
@@ -116,14 +117,16 @@ private fun HideContacts.hookMvvmListPreprocess(target: DexMethodDelegate, label
                 name = "field_username"
                 superclass()
             }?.self?.makeAccessible()
-        if (usernameField == null) {
-            WeLogger.w(TAG, "$label contact has no field_username; that list stays unfiltered")
-            return@hookBefore
-        }
-
+        // No early return when the field is absent: on 8.0.81-style model
+        // splits the username may only be reachable via getKey(), which
+        // conversationUsername falls back to. Rows whose username still
+        // cannot be read stay visible (filterNot false below).
         val kept = contacts.filterNot { contact ->
             val contactInfo = contact?.let { contactInfoField.get(it) } ?: return@filterNot false
-            val username = usernameField.get(contactInfo) as? String ?: return@filterNot false
+            val username = (usernameField?.get(contactInfo) as? String)
+                ?.takeIf { it.isNotBlank() }
+                ?: WeConversationApi.conversationUsername(contactInfo)
+                ?: return@filterNot false
             isHiddenNow(username)
         }
         if (kept.size == contacts.size) return@hookBefore

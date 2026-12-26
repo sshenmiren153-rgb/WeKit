@@ -100,15 +100,18 @@ object WeContactApi : ApiFeature(), IResolveDex {
             }
         }
 
+    // Ported from WCX (GPL-3.0): on 8.0.81 NetSceneVerifyUser was obfuscated
+    // wholesale out of com.tencent.mm.pluginsdk.model (into kg5.r3), so the
+    // old searchPackages filter hits nothing and this delegate fails on
+    // every launch. The two feature strings are unique across the whole dex
+    // on their own; no package filter.
     private val ctorNetSceneVerifyUser by dexConstructor {
-        searchPackages("com.tencent.mm.pluginsdk.model")
         matcher {
             usingEqStrings("MicroMsg.NetSceneVerifyUser.dkverify", "getLabelIdList, %s")
         }
     }
 
     private val ctorNetSceneVerifyUserProbe by dexConstructor {
-        searchPackages("com.tencent.mm.pluginsdk.model")
         matcher {
             declaredClass {
                 usingEqStrings(
@@ -215,7 +218,20 @@ object WeContactApi : ApiFeature(), IResolveDex {
 
     fun verifyUser(userId: String, ticket: String, scene: Int, privacy: Int = 0) {
         try {
-            val netScene = ctorNetSceneVerifyUser.newInstance(3, userId, ticket, scene, "", privacy, null, null)
+            val ctor = ctorNetSceneVerifyUser.constructor
+            // Ported from WCX (GPL-3.0): 8.0.81's constructor is 8-arg
+            // (int, String, String, int, String, int, List, callback), older
+            // builds are 6-arg; branch on the resolved arity so 8.0.78 keeps
+            // working instead of throwing IllegalArgumentException.
+            val args: Array<Any?> = when (ctor.parameterCount) {
+                6 -> arrayOf(3, userId, ticket, scene, "", privacy)
+                8 -> arrayOf(3, userId, ticket, scene, "", privacy, emptyList<Any?>(), null)
+                else -> {
+                    WeLogger.w(TAG, "unexpected NetSceneVerifyUser ctor arity: ${ctor.parameterCount}")
+                    arrayOf(3, userId, ticket, scene, "", privacy)
+                }
+            }
+            val netScene = ctor.newInstance(*args)
             WeNetSceneApi.sendNetScene(netScene)
         } catch (e: Exception) {
             WeLogger.e("WeContactApi", "verifyUser failed", e)

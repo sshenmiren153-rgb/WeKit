@@ -841,7 +841,10 @@ object JavaEngine {
                     thread {
                         runCatching {
 //                        val sendMsgObject = WeMessageApi.methodGetSendMsgObject.method.invoke(null) ?: return@thread
-                            val msgObj = WeMessageApi.classNetSceneSendMsg.clazz.createInstance(toUser, text, 1, 0, null)
+                            // NetSceneSendMsg gained a trailing msgSource
+                            // parameter on 8.0.79 (5 -> 6 args); go through
+                            // WeMessageApi so both arities keep working.
+                            val msgObj = WeMessageApi.createSendMsgScene(toUser, text)
 
                             val queue = WeDatabaseApi.classMmKernel.clazz.reflekt()
                                 .firstMethod {

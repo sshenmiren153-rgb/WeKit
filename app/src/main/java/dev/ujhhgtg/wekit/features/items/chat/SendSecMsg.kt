@@ -16,7 +16,6 @@ import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.dexkit.abc.IResolveDex
 import dev.ujhhgtg.wekit.dexkit.dsl.dexMethod
-import dev.ujhhgtg.wekit.features.api.core.WeMessageApi
 import dev.ujhhgtg.wekit.features.api.core.models.MessageInfo
 import dev.ujhhgtg.wekit.features.api.ui.WeChatInputBarMenuApi
 import dev.ujhhgtg.wekit.features.core.ClickableFeature
@@ -83,6 +82,20 @@ object SendSecMsg : ClickableFeature(), IResolveDex {
     @Volatile
     private var pendingSecSend = false
 
+    // 消息入库方法。Ported from WCX (GPL-3.0): 8.0.79 =
+    // storage.f9.Nb(msgInfo, boolean) -> long (2 参), 8.0.80 =
+    // storage.g9.a(msgInfo, boolean, boolean) -> long (3 参). 同一串的另两个
+    // 候选是 1 参, 故用 paramCount(2, 3) 双分支保 8.0.78 的 2 参形态;
+    // hook 侧只读 args[0], 两种参数表都适用。
+    private val methodInsertMessage by dexMethod {
+        searchPackages("com.tencent.mm.storage")
+        matcher {
+            usingEqStrings("Error insert message msg:%s talker:%s")
+            paramCount(2, 3)
+            returnType("long")
+        }
+    }
+
     // MsgSourceHelper 合并方法: static (msgInfo, String secXml, boolean) -> void
     private val methodMergeSecNode by dexMethod {
         matcher {
@@ -116,7 +129,8 @@ object SendSecMsg : ClickableFeature(), IResolveDex {
     }
 
     override fun onEnable() {
-        WeMessageApi.methodMsgInfoHandleApiInsertMessage.hookBefore {
+        methodInsertMessage.hookBefore {
+            if (args.isEmpty() || args[0] == null) return@hookBefore
             val msgInfo = MessageInfo(args[0]!!)
 
             // 只处理自己发送的文本消息 (isSend=1, type=1)

@@ -96,7 +96,10 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
     }
     private val classSettingLocation by dexClass(allowFailure = true) {
         matcher {
-            usingEqStrings("SettingLocation(parentGroup=", ", frontItem=")
+            // Ported from WCX (GPL-3.0): only the surviving ", frontItem=" fragment
+            // is required; the "SettingLocation(parentGroup=" prefix no longer
+            // co-occurs with it on newer WeChat builds.
+            usingEqStrings(", frontItem=")
         }
     }
     private val methodSettingGroupAccountInfoGetStringId by dexMethod(allowFailure = true) {
@@ -261,7 +264,10 @@ object WeSettingsInjector : ApiFeature(), IResolveDex, WeChatInputBarApi.IInputB
     private fun injectLegacy() {
         val clsSettingsUi = "${PackageNames.WECHAT}.plugin.setting.ui.setting.SettingsUI"
             .toClassOrNull() ?: run {
-            WeLogger.w(TAG, "legacy settings class not found, skipping")
+            // Ported from WCX (GPL-3.0): since WeChat 8.0.80 the legacy settings
+            // page class is gone and the modern path owns injection, so this
+            // skip is an expected branch, not a warning.
+            WeLogger.d(TAG, "legacy settings class not found, skipping")
             return
         }
 

@@ -121,11 +121,22 @@ object ConversationAggregation : ClickableFeature(),
     private const val CONTAINER_UI_NAME = "com.tencent.mm.ui.conversation.ConvBoxServiceConversationUI"
     private val methodConversationStorageQueryByParent by dexMethod(allowFailure = true) {
         matcher {
+            // Ported from WCX (GPL-3.0): since 8.0.80
+            // "select * from rconversation where " is an orphan string; only
+            // the surviving order-by clause is required. The real signature
+            // is 5-arg (int, List, String, boolean, String) -> Cursor on
+            // 8.0.76/8.0.79 (storage.l4.s) and 8.0.80 (storage.m4.s); the old
+            // 4-arg form never matched.
             usingStrings(
-                "select * from rconversation where ",
                 " order by flag desc, conversationTime desc"
             )
-            paramTypes("int", "java.util.List", "java.lang.String", "int")
+            paramTypes(
+                "int",
+                "java.util.List",
+                "java.lang.String",
+                "boolean",
+                "java.lang.String"
+            )
             returnType("android.database.Cursor")
         }
     }
@@ -793,9 +804,8 @@ object ConversationAggregation : ClickableFeature(),
         if (position < 0 || position >= adapter.count) return null
         val conversation = adapter.getItem(position) ?: return null
 
-        return conversation.reflekt()
-            .firstFieldOrNull { name = "field_username"; superclass() }
-            ?.get() as? String
+        // 8.0.81 model split: see WeConversationApi.conversationUsername.
+        return WeConversationApi.conversationUsername(conversation)
     }
 
     private fun hookSqliteWrapperQuery() {

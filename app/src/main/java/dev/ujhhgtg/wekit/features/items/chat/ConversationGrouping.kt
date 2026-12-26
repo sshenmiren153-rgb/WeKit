@@ -558,7 +558,11 @@ object ConversationGrouping : ClickableFeature(), IResolveDex {
     private fun adapterItemUsername(item: Any?): String? {
         if (item == null) return null
         if (item is Map<*, *>) return item["username"]?.toString()
-        return itemFields(item).username?.get(item) as? String
+        val fromField = itemFields(item).username?.get(item) as? String
+        if (!fromField.isNullOrBlank()) return fromField
+        // 8.0.81 model split: field_username left the item's field chain;
+        // fall back to the model's getKey() (see WeConversationApi).
+        return WeConversationApi.conversationUsername(item)
     }
 
     private fun adapterItemUnread(item: Any?): Int {

@@ -36,9 +36,14 @@ object WeConversationApi : ApiFeature(), IResolveDex {
 //    private const val TABLE_RCONVERSATION = "rconversation"
 //    private const val TABLE_ECS_CONVERSATION_RECORD = "EcsConversationRecord"
     val classConversationStorage by dexClass {
+        // Ported from WCX (GPL-3.0): "rconversation" and the PRAGMA string live
+        // in different methods, and DexKit class matching is method-level AND,
+        // so the pair never hits on 8.0.80. The PRAGMA string alone uniquely
+        // hits ConversationStorage on 8.0.76/8.0.79 (storage.l4) and 8.0.80
+        // (storage.m4).
         searchPackages("com.tencent.mm.storage")
         matcher {
-            usingEqStrings("rconversation", "PRAGMA table_info( rconversation)")
+            usingEqStrings("PRAGMA table_info( rconversation)")
         }
     }
     val methodUpdateUnreadByTalker by dexMethod {
@@ -333,6 +338,31 @@ object WeConversationApi : ApiFeature(), IResolveDex {
             WeLogger.w(TAG, "exception while deleting conversation for $talker", ex)
             false
         }
+    }
+
+    /**
+     * Username of a conversation-list model object, or null if it cannot be read.
+     *
+     * Ported from WCX (GPL-3.0): on WeChat 8.0.81 the conversation model was
+     * split (m4 -> i9 -> tm.j2) and `field_username` is no longer on the field
+     * chain of the object `getItem(position)` returns, so field-only readers
+     * always got null. The model's `getKey()` internally returns
+     * `field_username`; try the field first (unchanged behaviour on <= 8.0.80,
+     * and for contact models that still carry the field), then `getKey()`.
+     */
+    fun conversationUsername(model: Any?): String? {
+        if (model == null) return null
+        val fromField = runCatching {
+            model.reflekt()
+                .firstFieldOrNull { name = "field_username"; superclass() }
+                ?.get() as? String
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+        if (fromField != null) return fromField
+        return runCatching {
+            model.reflekt()
+                .firstMethodOrNull { name = "getKey"; parameterCount = 0; superclass() }
+                ?.invoke() as? String
+        }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
     /** The rconversation model ([com.tencent.mm.storage.m3]) for [talker], or null if none exists. */

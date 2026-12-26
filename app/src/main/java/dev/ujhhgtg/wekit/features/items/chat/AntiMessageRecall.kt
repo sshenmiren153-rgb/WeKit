@@ -98,6 +98,14 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
         "<sysmsg type=\"invokeMessage\"><invokeMessage><text><![CDATA[%s]]></text><timestamp><![CDATA[%s]]></timestamp><link><text><![CDATA[%s]]></text></link><preContent><![CDATA[%s]]></preContent><type><![CDATA[%s]]></type><msgSource><![CDATA[%s]]></msgSource></invokeMessage></sysmsg>"
 
     private const val TYPE_KEY = $$".sysmsg.$type"
+
+    // Ported from WCX (GPL-3.0): matches <newmsgid>123</newmsgid>, CDATA-wrapped
+    // and bare forms. Used to self-parse the revoke sysmsg instead of relying
+    // on WeChat's parse result (see onParse).
+    private val revokeNewMsgIdRegex = Regex("""newmsgid[^0-9]{0,24}(\d{6,})""")
+
+    /** type 的高 16 位是 flag, 低 16 位才是真实消息类型; 8.0.80 自己撤回把低位换成 10002。 */
+    private const val MSG_TYPE_LOW_MASK = 0xFFFF
     private const val RECORD_SEPARATOR = "\u001F"
     private const val RECALL_ALPHA = 0.4f
     private const val BADGE_SIZE_DP = 28
@@ -217,30 +225,59 @@ object AntiMessageRecall : ClickableFeature(), IResolveDex, WeXmlParserApi.IAfte
             return
         }
 
-        if (result[TYPE_KEY] == "revokemsg") {
-            val cursor = WeDatabaseApi.rawQuery(
-                "SELECT type,content,talker,createTime,lvbuffer,msgId,msgSvrId,isSend FROM message WHERE msgSvrId = ?",
-                arrayOf(result[".sysmsg.revokemsg.newmsgid"] as? String? ?: return)
-            )
+        // Ported from WCX (GPL-3.0): do not rely on WeChat's parse result —
+        // on 8.0.79 `$.sysmsg.$type` is always null, so the old
+        // `result[TYPE_KEY] == "revokemsg"` gate never executed. Self-parse
+        // the type/newmsgid from the XML; the parse-result values are only a
+        // fallback for shapes the regex does not cover.
+        val isRevokeSysmsg = result[TYPE_KEY] == "revokemsg" ||
+            xmlContent.contains("<sysmsg type=\"revokemsg\"") ||
+            xmlContent.contains("<revokemsg>")
+        if (!isRevokeSysmsg) return
 
-            cursor.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val msgInfo = MessageInfo(WeMessageApi.convertMsgInfoInstanceFromCursor(cursor))
+        val newMsgId = revokeNewMsgIdRegex.find(xmlContent)?.groupValues?.get(1)
+            ?: result[".sysmsg.revokemsg.newmsgid"] as? String
+            ?: run {
+                WeLogger.w(TAG, "xml revokemsg seen but newmsgid missing")
+                return
+            }
 
-                    if (msgInfo.isSelfSender && !recallOutgoing) {
-                        WeLogger.i(TAG, "sender is self and not recall outgoing, skipping")
-                        return
-                    }
+        val cursor = WeDatabaseApi.rawQuery(
+            "SELECT type,content,talker,createTime,lvbuffer,msgId,msgSvrId,isSend FROM message WHERE msgSvrId = ?",
+            arrayOf(newMsgId)
+        )
 
-                    result[TYPE_KEY] = null
+        cursor.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val msgInfo = MessageInfo(WeMessageApi.convertMsgInfoInstanceFromCursor(cursor))
 
-                    val key = encodeKey(msgInfo.talker, msgInfo.serverId)
-                    recalledKeyCache = recalledKeyCache + key
-                    recalledRecords = recalledKeyCache
-
-                    WeLogger.i(TAG, "recorded message revoke: $key")
-                    refreshBoundViews(msgInfo)
+                // 8.0.80 may already have rewritten a self-recall row in
+                // place (type low 16 bits -> 10002, isSend cleared) before
+                // this parse runs, so isSelfSender alone can miss it; the
+                // raw isSend column is checked as a second signal. The
+                // same-device path is additionally covered by the
+                // NetSceneRevokeMsg scene-end hook above.
+                val rowIsSend = runCatching {
+                    cursor.getInt(cursor.getColumnIndexOrThrow("isSend"))
+                }.getOrDefault(0)
+                val rowTypeLow = runCatching {
+                    cursor.getInt(cursor.getColumnIndexOrThrow("type")) and MSG_TYPE_LOW_MASK
+                }.getOrDefault(-1)
+                val isSelfSentRow = msgInfo.isSelfSender || rowIsSend == 1 ||
+                    (rowTypeLow == 10002 && msgInfo.content.contains("你撤回"))
+                if (isSelfSentRow && !recallOutgoing) {
+                    WeLogger.i(TAG, "sender is self and not recall outgoing, skipping")
+                    return
                 }
+
+                result[TYPE_KEY] = null
+
+                val key = encodeKey(msgInfo.talker, msgInfo.serverId)
+                recalledKeyCache = recalledKeyCache + key
+                recalledRecords = recalledKeyCache
+
+                WeLogger.i(TAG, "recorded message revoke: $key")
+                refreshBoundViews(msgInfo)
             }
         }
     }
