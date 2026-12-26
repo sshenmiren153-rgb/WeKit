@@ -211,18 +211,30 @@ object Themes : ClickableFeature(), IResolveDex {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
-    /** 启动时加载当前主题配置 */
-    private fun loadCurrentTheme() {
+    /**
+     * 启动时加载当前主题配置。返回 true 才表示真有一个可用主题被选中。
+     *
+     * 「无」主题、主题目录丢失、或目录存在但缺 manifest.json（空文件夹/残缺主题，
+     * [scanThemes] 本来也不会把它列出来）都按无主题处理并复位到「无」，
+     * 调用方据此完全不装 hook（见 [onEnable]）。
+     */
+    private fun loadCurrentTheme(): Boolean {
         themeColors.clear()
         themeStrings.clear()
-        if (currentThemeId == DEFAULT_THEME_ID) return
+        if (currentThemeId == DEFAULT_THEME_ID) return false
         val dir = THEMES_PATH.resolve(currentThemeId)
         if (!dir.isDirectory()) {
             WeLogger.w(TAG, "current theme dir missing, reset to none: $currentThemeId")
             currentThemeId = DEFAULT_THEME_ID
-            return
+            return false
+        }
+        if (!File(dir.toFile(), "manifest.json").isFile) {
+            WeLogger.w(TAG, "current theme manifest missing, reset to none: $currentThemeId")
+            currentThemeId = DEFAULT_THEME_ID
+            return false
         }
         loadThemeConfig(dir.toFile())
+        return true
     }
 
     /** 读取 colors.json / strings.json，填充主题配置 */
@@ -1478,7 +1490,19 @@ object Themes : ClickableFeature(), IResolveDex {
     // ------------------------------------------------------------------
 
     override fun onEnable() {
-        loadCurrentTheme()
+        // 无主题时完全不应用：下面 13 组 hook 是按「主题素材齐全」写的，无条件
+        // 递归清空背景（setNullBgRecursivelyWithTv）、把底栏原图标/角标 alpha 置 0、
+        // 原标签 GONE 后再克隆一份替代标签/角标/图标（applyBottomTabTheme），
+        // 颜色取 themeColor 的黑/灰默认值、图片取 themedDrawable 的 null。
+        // 选的是「无」或主题目录为空时素材全缺，原件没被真正藏住、克隆件又叠上去，
+        // 背景还被清成透明，真机（微信 8.0.81）表现为文字重影/重复绘制、底栏错乱。
+        // 切换主题本来就要求重启微信生效（见 beautify_theme_saved），所以无主题时
+        // 一组 hook 都不装、会话列表监听也不注册，不损失任何功能；
+        // 选好真主题重启后 onEnable 会走完整路径，行为与之前一致。
+        if (!loadCurrentTheme()) {
+            WeLogger.i(TAG, "no theme selected, skipping all theme hooks")
+            return
+        }
         WeConversationListViewApi.addListener(recyclerConversationBindListener)
         // 每个美化组独立隔离（移植自 WCX，GPL-3.0）：某个锚点在当前微信版本被改名/删除时
         // （例如 8.0.78 起表情面板的 "setSelection: %s" 消失），只跳过该组，
