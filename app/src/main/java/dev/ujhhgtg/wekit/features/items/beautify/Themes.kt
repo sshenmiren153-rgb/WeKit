@@ -1420,14 +1420,22 @@ object Themes : ClickableFeature(), IResolveDex {
         }
     }
 
-    // 8.0.80 实测：openim_acct_type_title 的 9 处引用全部落在协程 invokeSuspend / onActivityCreated /
-    // 普通方法里，已没有任何 ViewItem 构造函数引用它 —— 说明该锚点在本版本失效。
-    // 用 allowFailure 降级（取首个候选 + W 日志），hook 前查 isPlaceholder 跳过（另有
-    // `thisObject as? ViewGroup` 兜底），不能让 Multiple classes found 把整个 Themes 功能带崩。
-    // （移植自 WCX，GPL-3.0）
+    // 8.0.80 实测（WCX，GPL-3.0）：openim_acct_type_title 的 9 处引用全部落在协程
+    // invokeSuspend / onActivityCreated / 普通方法里，已没有任何 ViewItem 构造函数引用它。
+    // 注意：本仓库 DexClassDelegate.find 的 allowFailure 只兜「零命中」→占位，
+    // 「多命中」仍抛 Multiple classes found（与 WCX 委托取首个候选的语义不同），
+    // 第 1 批只留单串时 8.0.78/8.0.81 均 9 类多命中 UNEXPECTED，并连带堵住其后 4 个委托。
+    // 故恢复上游原三串类级 AND（≤8.0.78 的唯一锚点形态）再加结构约束：真身是
+    // ViewGroup 子类、应有 (Context) 构造函数，Activity/Fragment/协程候选类没有；
+    // 收敛为唯一命中则照常 hook，零命中则 allowFailure 占位降级（hook 前查
+    // isPlaceholder 并记 W 日志，另有 `thisObject as? ViewGroup` 兜底）。
     private val classEnterpriseDefaultViewItem by dexClass(allowFailure = true) {
         matcher {
-            usingStrings("openim_acct_type_title")
+            usingStrings("openim_acct_type_icon", "cloudim", "openim_acct_type_title")
+            addMethod {
+                name = "<init>"
+                paramTypes("android.content.Context")
+            }
         }
     }
 
@@ -2676,7 +2684,9 @@ object Themes : ClickableFeature(), IResolveDex {
         }
 
         // N8 18 —— EnterpriseDefaultViewItem 构造函数（锚点失效时占位跳过，见声明处注释）
-        if (!classEnterpriseDefaultViewItem.isPlaceholder) classEnterpriseDefaultViewItem.clazz.reflekt().constructors().forEach { ctor ->
+        if (classEnterpriseDefaultViewItem.isPlaceholder) {
+            WeLogger.w(TAG, "EnterpriseDefaultViewItem 锚点缺失（8.0.80+ 已改版），跳过该美化项")
+        } else classEnterpriseDefaultViewItem.clazz.reflekt().constructors().forEach { ctor ->
             ctor.hookAfter {
                 val viewGroup = thisObject as? ViewGroup ?: return@hookAfter
                 setNullBgRecursivelyWithTv(viewGroup)

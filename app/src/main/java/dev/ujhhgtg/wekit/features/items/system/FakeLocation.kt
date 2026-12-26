@@ -58,10 +58,22 @@ object FakeLocation : ClickableFeature(), IResolveDex {
             usingEqStrings("MicroMsg.SLocationListenerWgs84")
         }
     }
-    private val methodDefaultManager by dexMethod {
+    // 8.0.81: TAG + error string no longer co-occur in onLocationChanged
+    // (split/orphaned). Move the TAG to declaredClass and pin the exact
+    // callback signature; allowFailure + guard so the other two listeners
+    // still work if this manager is gone entirely.
+    private val methodDefaultManager by dexMethod(allowFailure = true) {
         matcher {
             name = "onLocationChanged"
-            usingEqStrings("MicroMsg.DefaultTencentLocationManager", "[mlocationListener]error:%d, reason:%s")
+            declaredClass {
+                usingEqStrings("MicroMsg.DefaultTencentLocationManager")
+            }
+            paramTypes(
+                "com.tencent.map.geolocation.sapp.TencentLocation",
+                "int",
+                "java.lang.String",
+            )
+            returnType(Void.TYPE)
         }
     }
 
@@ -88,12 +100,14 @@ object FakeLocation : ClickableFeature(), IResolveDex {
     private var wechatPickerHooked = false
 
     override fun onEnable() {
-        listOf(methodListener, methodListenerWgs84, methodDefaultManager).forEach {
-            it.hookBefore {
-                val tencentLocation = args[0]
-                hookTencentLocation(tencentLocation)
+        listOf(methodListener, methodListenerWgs84, methodDefaultManager)
+            .filter { !it.isPlaceholder }
+            .forEach {
+                it.hookBefore {
+                    val tencentLocation = args[0]
+                    hookTencentLocation(tencentLocation)
+                }
             }
-        }
 
         // Mini Apps use the same Tencent location callbacks in their own process. The
         // chat attachment panel, however, belongs exclusively to the main process.

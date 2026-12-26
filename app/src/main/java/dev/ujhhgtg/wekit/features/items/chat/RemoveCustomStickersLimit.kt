@@ -82,12 +82,22 @@ object RemoveCustomStickersLimit : SwitchFeature(), IResolveDex {
         }
     }
 
-    private val methodConditionallyShowDialog by dexMethod {
+    // 8.0.81: "custom_full" no longer co-occurs in this method (no hit), so
+    // re-anchor on the declaring class plus the distinctive 8078 signature
+    // (Context,String,String,int,int,boolean)->boolean instead of the string.
+    // allowFailure + placeholder guard below (pattern from WCX
+    // UnlockCustomEmojiLimit, GPL-3.0): if the class anchor also disappears,
+    // only this custom_full reset point is skipped, the rest still applies.
+    private val methodConditionallyShowDialog by dexMethod(allowFailure = true) {
         matcher {
             declaredClass {
                 usingEqStrings("uninstallEmoticon Failed to send net scene: ")
             }
-            usingEqStrings("custom_full")
+            paramTypes(
+                "android.content.Context", "java.lang.String", "java.lang.String",
+                "int", "int", "boolean",
+            )
+            returnType("boolean")
         }
     }
 
@@ -146,7 +156,7 @@ object RemoveCustomStickersLimit : SwitchFeature(), IResolveDex {
             methodComputeEmojiStorageState,
             methodChattingUiEmoji,
             methodConditionallyShowDialog
-        ).forEach {
+        ).filter { !it.isPlaceholder }.forEach {
             it.hookBefore {
                 putCustomFullFalseInMmkv()
             }

@@ -638,7 +638,14 @@ object WeMessageApi : ApiFeature(), IResolveDex {
                 methodImgUploadFeatureServiceNewPathProbe.setDescriptor(
                     imageFeatureServiceNewPathProbes.single()
                 )
-                methodImgUploadFeatureServiceSendImage.find(dexKit) {
+                // Ported from WCX (GPL-3.0): since 8.0.80 the service class
+                // holds a second 1-arg method using the "params" string
+                // (8.0.81: ac0.w::ik and ac0.w::tk), so unique resolution
+                // throws and takes the whole API down with it. The real
+                // sendImage is the coroutine entry point returning
+                // kotlinx.coroutines.flow.*; pick that candidate
+                // structurally and fail loudly if it is not unique.
+                val sendImageCandidates = dexKit.findMethod {
                     matcher {
                         declaredClass {
                             usingEqStrings(
@@ -651,6 +658,17 @@ object WeMessageApi : ApiFeature(), IResolveDex {
                         usingEqStrings("params")
                     }
                 }
+                val sendImageFlowCandidates = sendImageCandidates.filter {
+                    it.returnTypeName.startsWith("kotlinx.coroutines.flow.")
+                }
+                require(sendImageFlowCandidates.size == 1) {
+                    "expected one Flow-returning MsgImgFeatureService sendImage, found " +
+                        "${sendImageFlowCandidates.size} of ${sendImageCandidates.size} candidates: " +
+                        sendImageCandidates.joinToString { it.descriptor }
+                }
+                methodImgUploadFeatureServiceSendImage.setDescriptor(
+                    sendImageFlowCandidates.single()
+                )
                 methodAppInfoSetAppId.find(dexKit) {
                     matcher {
                         declaredClass {

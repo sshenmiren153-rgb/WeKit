@@ -32,7 +32,7 @@ import com.tencent.mm.ui.mogic.WxViewPager
 import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.wekit.R
 import dev.ujhhgtg.wekit.dexkit.abc.IResolveDex
-import dev.ujhhgtg.wekit.dexkit.dsl.data
+import org.luckypray.dexkit.DexKitBridge
 import dev.ujhhgtg.wekit.dexkit.dsl.dexClass
 import dev.ujhhgtg.wekit.dexkit.dsl.dexMethod
 import dev.ujhhgtg.wekit.features.api.ui.WeMainActivityBeautifyApi
@@ -107,38 +107,77 @@ object HomeSidePanel : SwitchFeature(), IResolveDex {
     override val categoryIds = listOf(FeatureCategoryIds.BEAUTIFY)
     override val descriptionRes = R.string.feature_home_side_panel_description
 
-    private val classWalletCache by dexClass {
-        matcher {
-            className = "com.tencent.mm.wallet_core.model.m1"
-        }
-    }
+    // 钱包缓存/支付插件符号改结构探针（候选名与形状校验移植自 WCX 的
+    // resolveWalletSymbolsReflexively，GPL-3.0）：缓存类混淆名跨版本会变
+    // （≤8.0.78 为 wallet_core.model.m1，WCX 记录 8.0.79/8.0.80 为 j1），
+    // 原写死 m1 + plugin.wxpay.g + returnType(m1) 在 8.0.81 零命中，
+    // 且连带堵住读写两委托、整个侧边栏装挂。现按候选名逐个校验形状
+    // （i(2 参)->Object 读、j(2 参)->void 写），再用「引用
+    // MicroMsg.PluginWxPay 的类里有方法返回该缓存类」交叉确认支付插件类
+    // （不再写死 wxpay.g）；全部落空则四委托占位预期失败，onEnable 跳过
+    // 余额行、侧边栏其余功能照常。
+    private val classWalletCache by dexClass()
+    private val classWalletPayPlugin by dexClass()
+    private val methodWalletCacheRead by dexMethod()
+    private val methodWalletCacheWrite by dexMethod()
 
-    private val classWalletPayPlugin by dexClass {
-        matcher {
-            className = "com.tencent.mm.plugin.wxpay.g"
-            usingEqStrings("MicroMsg.PluginWxPay")
-            addMethod {
-                returnType(classWalletCache.data.name)
-            }
+    override fun resolveDex(dexKit: DexKitBridge) {
+        val candidates = listOf(
+            "com.tencent.mm.wallet_core.model.j1",
+            "com.tencent.mm.wallet_core.model.m1",
+        )
+        for (candidate in candidates) {
+            val cache = dexKit.findClass {
+                matcher {
+                    className = candidate
+                    addMethod {
+                        name = "i"
+                        paramCount = 2
+                        returnType = "java.lang.Object"
+                    }
+                    addMethod {
+                        name = "j"
+                        paramCount = 2
+                        returnType = "void"
+                    }
+                }
+            }.singleOrNull() ?: continue
+            val payPlugin = dexKit.findClass {
+                matcher {
+                    usingEqStrings("MicroMsg.PluginWxPay")
+                    addMethod {
+                        returnType(candidate)
+                    }
+                }
+            }.singleOrNull() ?: continue
+            val read = dexKit.findMethod {
+                matcher {
+                    declaredClass = candidate
+                    name = "i"
+                    paramCount = 2
+                    returnType = "java.lang.Object"
+                }
+            }.singleOrNull() ?: continue
+            val write = dexKit.findMethod {
+                matcher {
+                    declaredClass = candidate
+                    name = "j"
+                    paramCount = 2
+                    returnType = "void"
+                }
+            }.singleOrNull() ?: continue
+            classWalletCache.setDescriptor(cache)
+            classWalletPayPlugin.setDescriptor(payPlugin)
+            methodWalletCacheRead.setDescriptor(read)
+            methodWalletCacheWrite.setDescriptor(write)
+            return
         }
-    }
-
-    private val methodWalletCacheRead by dexMethod {
-        matcher {
-            declaredClass = "com.tencent.mm.wallet_core.model.m1"
-            name = "i"
-            paramCount = 2
-            returnType = "java.lang.Object"
-        }
-    }
-
-    private val methodWalletCacheWrite by dexMethod {
-        matcher {
-            declaredClass = "com.tencent.mm.wallet_core.model.m1"
-            name = "j"
-            paramCount = 2
-            returnType = "void"
-        }
+        WeLogger.w(TAG, "钱包缓存符号未解析到（j1/m1 候选均未通过形状+支付插件交叉校验），侧边栏跳过余额行")
+        val reason = "no wallet cache candidate passed shape + PluginWxPay cross-check"
+        classWalletCache.setPlaceholderDescriptor(expectedFailure = true, reason = reason)
+        classWalletPayPlugin.setPlaceholderDescriptor(expectedFailure = true, reason = reason)
+        methodWalletCacheRead.setPlaceholderDescriptor(expectedFailure = true, reason = reason)
+        methodWalletCacheWrite.setPlaceholderDescriptor(expectedFailure = true, reason = reason)
     }
 
     private const val TAG = "HomeSidePanel"
@@ -151,14 +190,20 @@ object HomeSidePanel : SwitchFeature(), IResolveDex {
     }
 
     override fun onEnable() {
-        HomeSidePanelWalletBalanceSource.install {
-            readHomeSidePanelWalletBalance(
-                walletCacheReadMethod = methodWalletCacheRead.method,
-                walletPayPluginClass = classWalletPayPlugin.clazz,
-            )
-        }
-        methodWalletCacheWrite.hookAfter {
-            HomeSidePanelWalletBalanceSource.onCacheWrite(args[0], args[1])
+        if (methodWalletCacheRead.isPlaceholder || classWalletPayPlugin.isPlaceholder ||
+            methodWalletCacheWrite.isPlaceholder
+        ) {
+            WeLogger.w(TAG, "钱包余额符号缺失，侧边栏不显示余额行（其余功能照常）")
+        } else {
+            HomeSidePanelWalletBalanceSource.install {
+                readHomeSidePanelWalletBalance(
+                    walletCacheReadMethod = methodWalletCacheRead.method,
+                    walletPayPluginClass = classWalletPayPlugin.clazz,
+                )
+            }
+            methodWalletCacheWrite.hookAfter {
+                HomeSidePanelWalletBalanceSource.onCacheWrite(args[0], args[1])
+            }
         }
         LauncherUI::class.reflekt().firstMethodOrNull {
             name = "enableEdge2Edge"

@@ -124,6 +124,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import org.luckypray.dexkit.DexKitBridge
+import org.luckypray.dexkit.result.FieldUsingType
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.Collections
@@ -438,7 +439,14 @@ object ConversationGrouping : ClickableFeature(), IResolveDex {
             }
         }
 
+        if (fieldRecyclerPendingItems.isPlaceholder) {
+            WeLogger.w(
+                TAG,
+                "pending-items field unresolved; submitUIChange rows will not be group-filtered"
+            )
+        }
         methodRecyclerSubmitUiChange.hookBefore {
+            if (fieldRecyclerPendingItems.isPlaceholder) return@hookBefore
             if (!recyclerLists.contains(thisObject)) return@hookBefore
             val pendingData = args[0]!!
             @Suppress("UNCHECKED_CAST")
@@ -810,17 +818,8 @@ object ConversationGrouping : ClickableFeature(), IResolveDex {
                 )
             }
         }
-        fieldRecyclerPendingItems.find(dexKit) {
-            matcher {
-                declaredClass(methodRecyclerSubmitUiChange.data.paramTypeNames.single())
-                type = "java.util.List"
-                addReadMethod {
-                    declaredClass(methodRecyclerSubmitUiChange.data.declaredClassName)
-                    paramTypes(methodRecyclerSubmitUiChange.data.paramTypeNames.single())
-                    usingEqStrings("submitUIChange callback:", " currentDataListVersion:")
-                }
-            }
-        }
+        // Refresh-all does not depend on the pending-items field; resolve
+        // it first so a pending-items failure cannot block it.
         methodRecyclerRefreshAll.find(dexKit) {
             matcher {
                 declaredClass(methodRecyclerSubmitUiChange.data.declaredClassName)
@@ -834,6 +833,91 @@ object ConversationGrouping : ClickableFeature(), IResolveDex {
                 returnType = "void"
                 usingEqStrings("submitRefreshAll")
             }
+        }
+
+        // Pending-items field, structural probe instead of a single
+        // matcher: the old matcher (declared in the submit parameter
+        // class, type exactly java.util.List, read directly by
+        // submitUIChange) hits on 8.0.78 (zs3/s1.a) but nothing on
+        // 8.0.81 (parameter class u0.f), so at least one of those three
+        // assumptions changed -- field type, declaring class in the
+        // hierarchy, or the read moving into a delegate. Probe in
+        // narrowing tiers, each requiring a unique candidate:
+        //   1. List-typed field read directly by submitUIChange
+        //   2. List-typed field read by a one-hop callee taking the
+        //      pending-data parameter
+        //   3. the only List-typed field declared in the parameter
+        //      class hierarchy
+        // "List-typed" includes custom types whose dex hierarchy reaches
+        // java.util.List/Collection, so a non-list field is never picked.
+        val submitData = methodRecyclerSubmitUiChange.data
+        val pendingClassName = submitData.paramTypeNames.single()
+        val pendingHierarchy = generateSequence(dexKit.getClassData(pendingClassName)) {
+            it.superClass
+        }.toList()
+        val pendingHierarchyNames = pendingHierarchy.map { it.name }.toSet()
+        val listFieldTypes = setOf(
+            "java.util.List",
+            "java.util.ArrayList",
+            "java.util.LinkedList",
+            "java.util.Collection",
+            "java.util.concurrent.CopyOnWriteArrayList",
+        )
+        fun isListLikeType(typeName: String): Boolean {
+            if (typeName in listFieldTypes) return true
+            // Custom list type: walk its dex hierarchy for List/Collection.
+            val visited = mutableSetOf<String>()
+            val queue = ArrayDeque(listOf(typeName))
+            while (queue.isNotEmpty()) {
+                val current = queue.removeFirst()
+                if (!visited.add(current)) continue
+                if (current == "java.util.List" || current == "java.util.Collection") {
+                    return true
+                }
+                val data = dexKit.getClassData(current) ?: continue
+                data.superClass?.let { queue.add(it.name) }
+                data.interfaces.forEach { queue.add(it.name) }
+            }
+            return false
+        }
+        fun readFieldsOf(method: org.luckypray.dexkit.result.MethodData) =
+            method.usingFields
+                .filter { it.usingType == FieldUsingType.Read }
+                .map { it.field }
+                .filter { it.className in pendingHierarchyNames }
+                .distinctBy { it.descriptor }
+        val directReads = readFieldsOf(submitData)
+        val pendingCandidates = listOf(
+            directReads.filter { isListLikeType(it.typeName) },
+            submitData.invokes.distinctBy { it.descriptor }
+                .filter { pendingClassName in it.paramTypeNames }
+                .flatMap { readFieldsOf(it) }
+                .filter { isListLikeType(it.typeName) }
+                .distinctBy { it.descriptor },
+            pendingHierarchy.flatMap { it.fields }
+                .filter { isListLikeType(it.typeName) }
+                .distinctBy { it.descriptor },
+        ).firstOrNull { it.size == 1 }?.single()
+        if (pendingCandidates != null) {
+            fieldRecyclerPendingItems.setDescriptor(pendingCandidates)
+        } else {
+            // Structure not recognized on this build: degrade to
+            // unfiltered submitUIChange rows (query-page filtering still
+            // applies) instead of failing the whole feature, but keep
+            // the failure loud in both the log and dex diagnostics.
+            WeLogger.e(
+                TAG,
+                "fieldRecyclerPendingItems unresolved for pending class " +
+                    "$pendingClassName; direct reads: " +
+                    directReads.joinToString { it.descriptor } +
+                    "; hierarchy fields: " +
+                    pendingHierarchy.flatMap { it.fields }
+                        .joinToString { it.descriptor }
+            )
+            fieldRecyclerPendingItems.setPlaceholderDescriptor(
+                expectedFailure = false,
+                reason = "pending-items field structure not recognized for $pendingClassName",
+            )
         }
     }
 

@@ -192,7 +192,12 @@ object CustomLocalFriendAvatars : ClickableFeature(), IContactInfoProvider, IRes
         }
     }
 
-    private val classAvatarDrawable by dexClass {
+    // 8.0.81：com.tencent.mm.feature.avatar 包被 R8 合并（WCX 实测为 pw/r，
+    // GPL-3.0），且「imageView is null」日志串已删除，原三串锚点零命中。
+    // 保留原锚点保 8.0.78 唯一命中（feature.avatar.w），只加 allowFailure：
+    // 8.0.81 零命中走占位预期失败，不再连带堵住其后 5 个委托；
+    // 真正的头像入口改由 methodFeatureAvatarSimple1 的新签名探针接住（见下）。
+    private val classAvatarDrawable by dexClass(allowFailure = true) {
         searchPackages("com.tencent.mm.feature.avatar")
         matcher {
             usingEqStrings("MicroMsg.AvatarDrawable", "imageView is null", "?access_token=")
@@ -203,34 +208,59 @@ object CustomLocalFriendAvatars : ClickableFeature(), IContactInfoProvider, IRes
     private val methodFeatureAvatarSimple1 by dexMethod()
 
     override fun resolveDex(dexKit: DexKitBridge) {
-        methodFeatureAvatarSimple1.setDescriptor(
-            dexKit.findMethod {
-                matcher {
-                    declaredClass(classAvatarDrawable.data.name)
-                    paramTypes(
-                        "android.widget.ImageView",
-                        "java.lang.String"
-                    )
-                    returnType(Void.TYPE)
+        // 双签名探针（新签名形态移植自 WCX，GPL-3.0）：
+        // 旧版（≤8.0.78）入口在 classAvatarDrawable 内，形状 (ImageView,String)V；
+        // 8.0.81 该类被 R8 合并、两参入口只剩 (ImageView,String,boolean)V，
+        // 改用方法级锚点：引用 AvatarDrawable TAG 且形状为三参（WCX 实测唯一命中
+        // pw/r#Tj(ImageView,String,Z)V）。hook 回调只用 args[0]/args[1]，两形状通用。
+        // 两探针都落空时占位预期失败并记 W 日志，ensureAvatarHooks 已过滤占位，
+        // 其余头像入口（Mvvm/pluginsdk/会话）照常工作，不再整功能装挂。
+        val legacy = if (classAvatarDrawable.isPlaceholder) null else (dexKit.findMethod {
+            matcher {
+                declaredClass(classAvatarDrawable.data.name)
+                paramTypes(
+                    "android.widget.ImageView",
+                    "java.lang.String"
+                )
+                returnType(Void.TYPE)
 
-                    usingNumbers(0.5f)
-                }
-            }.singleOrNull() ?: dexKit.findMethod {
-                matcher {
-                    declaredClass(classAvatarDrawable.data.name)
-                    paramTypes(
-                        "android.widget.ImageView",
-                        "java.lang.String"
-                    )
-                    returnType(Void.TYPE)
+                usingNumbers(0.5f)
+            }
+        }.singleOrNull() ?: dexKit.findMethod {
+            matcher {
+                declaredClass(classAvatarDrawable.data.name)
+                paramTypes(
+                    "android.widget.ImageView",
+                    "java.lang.String"
+                )
+                returnType(Void.TYPE)
 
-                    addInvoke {
-                        declaredClass = "android.view.View"
-                        name = "invalidate"
-                    }
+                addInvoke {
+                    declaredClass = "android.view.View"
+                    name = "invalidate"
                 }
-            }.single()
-        )
+            }
+        }.singleOrNull())
+        val resolved = legacy ?: dexKit.findMethod {
+            matcher {
+                usingEqStrings("MicroMsg.AvatarDrawable")
+                paramTypes(
+                    "android.widget.ImageView",
+                    "java.lang.String",
+                    "boolean"
+                )
+                returnType(Void.TYPE)
+            }
+        }.singleOrNull()
+        if (resolved != null) {
+            methodFeatureAvatarSimple1.setDescriptor(resolved)
+        } else {
+            WeLogger.w(TAG, "AvatarDrawable 头像入口未解析到（旧两参/新三参均无唯一命中），跳过该入口")
+            methodFeatureAvatarSimple1.setPlaceholderDescriptor(
+                expectedFailure = true,
+                reason = "no unique AvatarDrawable (ImageView,String[,boolean])V entry",
+            )
+        }
     }
 
     private val methodPluginsdkLoadAvatar by dexMethod(allowFailure = true) {
@@ -267,10 +297,13 @@ object CustomLocalFriendAvatars : ClickableFeature(), IContactInfoProvider, IRes
     }
 
     // com.tencent.mm.pluginsdk.ui.u.b
-    val methodConversationAvatar by dexMethod {
+    // 8.0.80 起「imageView is null」已漂到别的类（WCX 实测，GPL-3.0），只留 TAG 串，
+    // 靠 4 参签名 + void + 调 View.invalidate 收敛；allowFailure 防新版再改版时
+    // 整功能装挂（ensureAvatarHooks 已过滤占位）。
+    val methodConversationAvatar by dexMethod(allowFailure = true) {
         searchPackages("com.tencent.mm.pluginsdk.ui")
         matcher {
-            usingEqStrings("MicroMsg.AvatarDrawable", "imageView is null")
+            usingEqStrings("MicroMsg.AvatarDrawable")
             paramTypes(
                 "android.widget.ImageView",
                 "java.lang.String",

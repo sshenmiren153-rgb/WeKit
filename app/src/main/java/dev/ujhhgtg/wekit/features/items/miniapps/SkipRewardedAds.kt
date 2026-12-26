@@ -77,17 +77,27 @@ object SkipRewardedAds : SwitchFeature(), IResolveDex {
     // 能看到奖励广告数据放行、发奖关键请求 VerifyAdRewardEligibility。
     // 真正的 SDK 注入点: loadLibFiles 读到的脚本文本在这里被编译/求值。
     // e3.h(f9, jsruntime.t, path, name, version, ctxId, script, i3, b3)
-    private val methodInjectLibScript by dexMethod {
-        searchPackages("com.tencent.mm.plugin.appbrand.utils")
+    // 8.0.81: no hit with the appbrand.utils package filter (R8 package
+    // migration, same pattern as batch-1 #14/#15). Drop searchPackages and
+    // move the TAG to declaredClass so the two strings no longer need to
+    // co-occur in one method; paramCount(9) keeps the 8078 shape unique.
+    // allowFailure + guard in onEnable: if it still misses, only the SDK
+    // patch point is skipped instead of failing the whole feature (and the
+    // two H0 delegates below are no longer blocked behind it).
+    private val methodInjectLibScript by dexMethod(allowFailure = true) {
         matcher {
-            usingEqStrings("MicroMsg.JsValidationInjector", "hy: injecting file %s")
+            declaredClass {
+                usingEqStrings("MicroMsg.JsValidationInjector")
+            }
+            usingEqStrings("hy: injecting file %s")
+            paramCount(9)
+            returnType(Void.TYPE)
         }
     }
 
     // 远程 commlib reader 的 H0: 返回 AssetFileDescriptor 给 V8 直读, 文本补丁无效。
     // 置 null 后 loadLibFiles 回退到 iCommLibReader.a() -> e3.h 字符串路径。
     private val methodPkgReaderH0 by dexMethod(allowFailure = true) {
-        searchPackages("com.tencent.mm.plugin.appbrand.appcache")
         matcher {
             paramTypes("java.lang.String")
             returnType("android.content.res.AssetFileDescriptor")
@@ -99,7 +109,6 @@ object SkipRewardedAds : SwitchFeature(), IResolveDex {
 
     // 本地 assets reader 同样处理 (老版本基础库)。
     private val methodAssetReaderH0 by dexMethod(allowFailure = true) {
-        searchPackages("com.tencent.mm.plugin.appbrand.appcache")
         matcher {
             paramTypes("java.lang.String")
             returnType("android.content.res.AssetFileDescriptor")
@@ -146,7 +155,9 @@ object SkipRewardedAds : SwitchFeature(), IResolveDex {
             }
 
         // 3) 真正的补丁点: e3.h 里的 script 就是即将被编译执行的 SDK 文本。
-        methodInjectLibScript.hookBefore {
+        if (methodInjectLibScript.isPlaceholder) {
+            WeLogger.w(TAG, "inject anchor not found on this WeChat version, SDK patch skipped")
+        } else methodInjectLibScript.hookBefore {
             val path = args.getOrNull(2) as? String ?: return@hookBefore
             if (!isSdkCandidate(path)) return@hookBefore
             val script = args.getOrNull(6) as? String ?: return@hookBefore

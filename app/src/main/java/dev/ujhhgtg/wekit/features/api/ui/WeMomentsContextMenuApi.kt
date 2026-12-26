@@ -16,6 +16,7 @@ import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
 import dev.ujhhgtg.wekit.utils.HookParam
 import dev.ujhhgtg.wekit.utils.WeLogger
 import dev.ujhhgtg.wekit.utils.reflection.BString
+import org.luckypray.dexkit.query.matchers.MethodMatcher
 import java.lang.reflect.Modifier
 import java.math.BigInteger
 
@@ -65,18 +66,51 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
             )
         }
     }
-    private val methodOnItemSelected by dexMethod {
-        searchPackages("com.tencent.mm.plugin.sns.ui.listener")
+    // 8.0.81: the old anchor (listener package + all three log strings)
+    // hits nothing -- either the listener class was R8-moved out of
+    // com.tencent.mm.plugin.sns.ui.listener (as WCX GPL-3.0 documented for
+    // the Improve click classes on 8.0.80) or one of the log strings was
+    // trimmed to an orphan. Anchor on the kept interface name + signature
+    // and any two of the three sns-specific strings, with no package
+    // restriction; that still uniquely hits listener/c on 8.0.78.
+    // allowFailure because the Improve hooks below are the surviving
+    // selected-path on builds where this legacy listener is gone; onEnable
+    // guards the placeholder and logs loudly instead of taking the whole
+    // API (create menu, Improve hooks, sns storage) down with it.
+    private val methodOnItemSelected by dexMethod(allowFailure = true) {
         matcher {
-            usingStrings(
-                "delete comment fail!!! snsInfo is null",
-                "send photo fail, mediaObj is null",
-                "mediaObj is null, send failed!"
+            name = "onMMMenuItemSelected"
+            paramTypes("android.view.MenuItem", "int")
+            returnType(Void.TYPE)
+            anyOf(
+                MethodMatcher().apply {
+                    usingStrings(
+                        "delete comment fail!!! snsInfo is null",
+                        "send photo fail, mediaObj is null",
+                    )
+                },
+                MethodMatcher().apply {
+                    usingStrings(
+                        "delete comment fail!!! snsInfo is null",
+                        "mediaObj is null, send failed!",
+                    )
+                },
+                MethodMatcher().apply {
+                    usingStrings(
+                        "send photo fail, mediaObj is null",
+                        "mediaObj is null, send failed!",
+                    )
+                },
             )
         }
     }
     private val methodImproveOnItemSelectedRegister2 by dexMethod(allowFailure = true) {
-        searchPackages("com.tencent.mm.plugin.sns.ui.improve.item.click")
+        // Ported from WCX (GPL-3.0): since 8.0.80 these click classes are
+        // R8-moved out of their original package (the package name only
+        // survives inside string constants), so searchPackages filters
+        // them all out. The register lambda class-name string is unique
+        // across the APK; name+signature pin the method. No package
+        // restriction on any of the three Improve delegates below.
         matcher {
             paramCount(2)
             paramTypes("android.view.MenuItem", "int")
@@ -88,7 +122,6 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
         }
     }
     private val methodImproveOnItemSelectedRegister3 by dexMethod(allowFailure = true) {
-        searchPackages("com.tencent.mm.plugin.sns.ui.improve.item.click")
         matcher {
             paramCount(2)
             paramTypes("android.view.MenuItem", "int")
@@ -100,7 +133,6 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
         }
     }
     private val methodImproveMultiPhotoOnItemSelected by dexMethod(allowFailure = true) {
-        searchPackages("com.tencent.mm.plugin.sns.ui.improve.item.click")
         matcher {
             paramCount(2)
             paramTypes("android.view.MenuItem", "int")
@@ -127,8 +159,16 @@ object WeMomentsContextMenuApi : ApiFeature(), IResolveDex {
             handleCreateMenu(this)
         }
 
-        methodOnItemSelected.method.hookAfter {
-            handleSelectMenu(this)
+        if (methodOnItemSelected.isPlaceholder) {
+            WeLogger.w(
+                TAG,
+                "legacy Moments onMMMenuItemSelected unresolved on this WeChat build; " +
+                    "relying on Improve click hooks only"
+            )
+        } else {
+            methodOnItemSelected.method.hookAfter {
+                handleSelectMenu(this)
+            }
         }
 
         hookOptionalImproveSelect(methodImproveOnItemSelectedRegister2, "register2")

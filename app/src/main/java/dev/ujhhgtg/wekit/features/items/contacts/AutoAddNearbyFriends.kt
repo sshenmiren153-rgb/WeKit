@@ -10,6 +10,8 @@ import dev.ujhhgtg.wekit.features.api.net.models.protobuf.NearbyFriendProto
 import dev.ujhhgtg.wekit.features.api.net.models.protobuf.WeProto
 import dev.ujhhgtg.wekit.features.core.ClickableFeature
 import dev.ujhhgtg.wekit.features.core.FeatureCategoryIds
+import dev.ujhhgtg.wekit.utils.WeLogger
+import dev.ujhhgtg.wekit.utils.android.showToast
 import dev.ujhhgtg.wekit.utils.reflection.int
 import java.util.LinkedList
 
@@ -20,20 +22,31 @@ object AutoAddNearbyFriends : ClickableFeature(), IResolveDex {
     override val categoryIds = listOf(FeatureCategoryIds.CONTACTS_GROUPS)
     override val descriptionRes = R.string.feature_auto_add_nearby_friends_description
 
-    private val methodCreateMenu by dexMethod {
+    private val methodCreateMenu by dexMethod(allowFailure = true) {
         matcher {
             usingEqStrings("NearbyPersonUIC", "showLiveBottomSheet create menu.")
         }
     }
 
-    private val methodMenuOnClick by dexMethod {
+    private val methodMenuOnClick by dexMethod(allowFailure = true) {
         matcher {
             usingEqStrings("com.tencent.mm.plugin.nearby.ui.NearbySayHiListUI")
             name = "onMMMenuItemSelected"
         }
     }
 
+    // WeChat 8.0.79+ revamped Nearby: NearbyPersonUIC / NearbySayHiListUI
+    // anchors are gone (WCX AutoAddNearbyFriends, GPL-3.0, same conclusion).
+    // No unavailableReason in this fork's BaseFeature, so degrade visibly:
+    // log + skip hooks here, Toast on click below. 8.0.78 anchors unchanged.
     override fun onEnable() {
+        if (methodCreateMenu.isPlaceholder || methodMenuOnClick.isPlaceholder) {
+            WeLogger.w(
+                "AutoAddNearbyFriends",
+                "nearby anchors not found (8.0.79+ revamp), feature skipped",
+            )
+            return
+        }
         methodCreateMenu.hookBefore {
             args[0]!!.reflekt().firstMethod {
                 parameters(int, CharSequence::class)
@@ -61,6 +74,8 @@ object AutoAddNearbyFriends : ClickableFeature(), IResolveDex {
     }
 
     override fun onClick(context: ComponentActivity) {
-
+        if (methodCreateMenu.isPlaceholder || methodMenuOnClick.isPlaceholder) {
+            showToast(context, "当前微信版本（8.0.79+）「附近的人」页面已改版，该功能不可用")
+        }
     }
 }

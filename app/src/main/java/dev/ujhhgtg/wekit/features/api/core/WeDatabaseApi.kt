@@ -59,15 +59,19 @@ object WeDatabaseApi : ApiFeature(), IResolveDex {
             declaredClass(classMmKernel.data.name)
             modifiers = Modifier.PUBLIC or Modifier.STATIC
             paramCount = 0
-            // Ported from WCX (GPL-3.0): "mCoreStorage not initialized!" has
-            // been an orphan string since 8.0.76 (present in string_ids, no
-            // const-string reference). "Kernel not initialized by
-            // MMApplication!" is still referenced by getCoreStorage(), but
-            // MMKernel's singleton getter is also public+static+no-arg, so
-            // the return type must be pinned to CoreStorage to avoid
-            // resolving to getInstance() instead.
+            // Structural anchor only, no string: "mCoreStorage not
+            // initialized!" has been an orphan string since 8.0.76, and
+            // "Kernel not initialized by MMApplication!" lives in
+            // MMKernel's singleton getter, NOT in getCoreStorage() (WCX
+            // GPL-3.0 notes on 8.0.80: j() = getInstance() carries the
+            // string and returns MMKernel itself, x() = getCoreStorage()
+            // returns CoreStorage). Requiring both the string and a
+            // CoreStorage return type therefore matches nothing on any
+            // version (dex-test: zero hits on 8.0.65-8.0.81). The
+            // public+static+no-arg+returns-CoreStorage shape is unique in
+            // MMKernel and is exactly what WCX's reflection fallback and
+            // the coreStorage lazy below already rely on.
             returnType = classCoreStorage.data.name
-            usingStrings("Kernel not initialized by MMApplication!")
         }
     }
     private val classConfigStorage by dexClass {
