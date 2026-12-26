@@ -901,10 +901,14 @@ object ConversationGrouping : ClickableFeature(), IResolveDex {
         if (pendingCandidates != null) {
             fieldRecyclerPendingItems.setDescriptor(pendingCandidates)
         } else {
-            // Structure not recognized on this build: degrade to
-            // unfiltered submitUIChange rows (query-page filtering still
-            // applies) instead of failing the whole feature, but keep
-            // the failure loud in both the log and dex diagnostics.
+            // Structure not recognized on this build (confirmed on
+            // WeChat 8.0.81, pending class u0.f: no unique list-like
+            // field in any probe tier): degrade to unfiltered
+            // submitUIChange rows (query-page filtering still applies)
+            // instead of failing the whole feature. This is a known,
+            // intentional degradation, so classify it as an expected
+            // failure; the log below keeps the field inventory loud
+            // for a future re-anchor.
             WeLogger.e(
                 TAG,
                 "fieldRecyclerPendingItems unresolved for pending class " +
@@ -915,8 +919,9 @@ object ConversationGrouping : ClickableFeature(), IResolveDex {
                         .joinToString { it.descriptor }
             )
             fieldRecyclerPendingItems.setPlaceholderDescriptor(
-                expectedFailure = false,
-                reason = "pending-items field structure not recognized for $pendingClassName",
+                expectedFailure = true,
+                reason = "pending-items field structure not recognized for " +
+                    "$pendingClassName; grouping degrades to query-page filtering only",
             )
         }
     }
